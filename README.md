@@ -9,8 +9,8 @@ FNOL-to-Settlement, running against an internal **Core Insurance Mock Engine**. 
 |---|---|---|
 | 1 | Monorepo, DB schema, Pydantic contracts, Core Mock Engine APIs, RAG knowledge base, synthetic seeder | **Done** |
 | 2 | Agent runtime, tool registry, event bus, audit ledger, HITL engine, RAG retriever | **Done** |
-| 3 | Agents 10, 9, 3, 1 (acquisition & issuance) | Next |
-| 4 | Agents 5, 4, 2 (servicing, cross-sell, renewal) | — |
+| 3 | Agents 10, 9, 3, 1 (acquisition & issuance), Lead → UW → Quote → Bind → Policy orchestration | **Done** |
+| 4 | Agents 5, 4, 2 (servicing, cross-sell, renewal) | Next |
 | 5 | Agents 6, 7, 8 (claims & fraud) | — |
 | 6 | Next.js workbenches & E2E | — |
 
@@ -20,15 +20,19 @@ FNOL-to-Settlement, running against an internal **Core Insurance Mock Engine**. 
 apps/api/                 FastAPI + SQLAlchemy 2 (async) + Pydantic v2
   app/models/             28 tables: CRM, Policy Admin, Billing, Claims, SIU, governance, knowledge base
   app/schemas/            enums, per-LOB risk contracts, REST contracts, 10 agent I/O contracts
-  app/core/               rules (KB-cited thresholds), product catalog, pricing engine, billing, numbering
+  app/core/               rules (KB-cited thresholds), catalog, pricing, billing, numbering,
+                          underwriting rules engine, lead eligibility/scoring, shared quote rating context
   app/api/                generic typed CRUD factory + composite endpoints (Customer 360, pricing, KB search...)
   app/knowledge/          markdown -> cited chunks indexer, hybrid BM25 + vector retriever (pgvector on Postgres)
   app/seed/               deterministic synthetic data generator + CLI
   app/agents/runtime/     BaseInsuranceAgent (LangGraph), LLM layer, tool registry, event bus, HITL, audit, PII
-  app/agents/tools/       MCP-style tools over the mock engine (KB retrieval, CRM, policy, SIU, pricing, comms)
+  app/agents/tools/       MCP-style tools over the mock engine (shared reads/comms + acquisition tools)
+  app/agents/*.py         implemented agents (Phase 3: lead_qualification, underwriting_assist,
+                          quote_recommendation, policy_setup)
   app/agents/registry.py  agent catalog + event -> agent subscriptions (value-chain orchestration)
   migrations/             Alembic (async; SQLite + PostgreSQL)
-  tests/                  94 tests (seed integrity, API, engines, contracts, agent runtime, migrations)
+  tests/                  112 tests (seed integrity, API, engines, contracts, agent runtime, migrations,
+                          acquisition agents + end-to-end value chain)
 apps/web/                 Next.js workbenches (Phase 6)
 data/knowledge_base/      13 RAG source documents (UW guidelines, wordings, servicing, claims/SIU, catalog, governance)
 ```
@@ -79,6 +83,42 @@ Key endpoints: `GET /agents`, `POST /agents/{id}/run`, `GET /tools`, `POST /tool
 
 Schema migrations: `alembic upgrade head` (uses `DATABASE_URL`; or `alembic -x url=... upgrade head`).
 The dev server and tests still create tables directly, so migrations are only needed for managed databases.
+
+## Acquisition value chain (Phase 3)
+
+```
+POST /leads ──LEAD_CAPTURED──▶ Agent 10 Lead Qualification ──▶ tier, rep assignment, rep notified
+POST /submissions ──SUBMISSION_RECEIVED──▶ Agent 9 Underwriting Assist
+        APPROVE ──RISK_APPROVED──▶ Agent 3 Quote Recommendation ──▶ 3 PRESENTED quotes (QUOTE_GENERATED)
+        REFER / DECLINE ──▶ HITL task for a licensed underwriter (GOV-AUTH §2.2); letter sent only after sign-off
+POST /quotes/{id}/bind ──QUOTE_BOUND──▶ Agent 1 Policy Setup
+        terms match ──▶ policy number, documents, billing schedule + down payment, welcome (POLICY_ISSUED)
+        mismatch ──▶ HITL task for UW Operations; issuance resumes on approval
+```
+
+- **Agent 10** screens UW-GEN §2-§3 eligibility, scores intent/fit/source/timing (0-100) into HOT/WARM/NURTURE/
+  INELIGIBLE, assigns the best licensed rep with capacity (§3.6) and writes a sales-ready summary card.
+- **Agent 9** runs a deterministic guideline engine (`app/core/underwriting.py`): every rule that fires is returned
+  with its KB citation, and the recommendation is the most severe outcome (UW-GEN §6). It also tracks the SLA clock
+  and queue rank, and drafts the risk summary and broker letter. Approvals store the approved terms: tiers, minimum
+  deductibles, required endorsements, and rated premiums per plan with a 5% tolerance.
+- **Agent 3** rates Basic / Recommended / Premier within those terms (deductible floors enforced). It adds a
+  plain-language coverage-gap analysis, a competitor position, discount tips, a talking script and a conversion
+  likelihood. A premium of $50,000 or more needs approval (GOV-AUTH §2.3).
+- **Agent 1** validates the bound quote against the approved terms (tier, deductibles, endorsements, premium
+  tolerance, plan). It then issues the policy idempotently: a re-delivered `QUOTE_BOUND` reports `ALREADY_ISSUED`.
+- The whole journey shares one `trace_id`: `GET /api/v1/traces/{trace_id}` shows the runs, events and audit entries.
+- Runtime additions: `interim_actions` run on both governance routes (only tools marked `safe_before_approval`,
+  e.g. routing a submission to the underwriter queue), and `on_executed` completes outputs with values only known
+  after execution (quote and policy numbers), including after a HITL approval.
+
+Try it (seeded DB, server running):
+
+```bash
+curl -s localhost:8000/api/v1/leads/by-lead-number/LEAD-200001 | jq .id      # HOT_LEAD (see the seed manifest)
+curl -s -XPOST localhost:8000/api/v1/agents/agent_10_lead_qualification/run -H 'content-type: application/json' \
+     -d '{"input": {"lead_id": "<id>"}}' | jq .output.lead_tier
+```
 
 ## Demo scenarios
 

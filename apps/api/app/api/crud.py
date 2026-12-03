@@ -6,7 +6,6 @@ Note: no `from __future__ import annotations` here - FastAPI must see the real p
 import inspect
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime
-from enum import Enum
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -20,6 +19,8 @@ from app.schemas.core import Page
 
 BeforeCreate = Callable[[AsyncSession, dict[str, Any]], Awaitable[dict[str, Any]]]
 BeforeUpdate = Callable[[AsyncSession, Any, dict[str, Any]], Awaitable[dict[str, Any]]]
+# Runs inside the create transaction; returns ids of outbox events to dispatch after commit.
+AfterCreate = Callable[[AsyncSession, Any], Awaitable[list[str]]]
 
 
 def _coerce(model, field: str, raw: str) -> Any:
@@ -77,6 +78,7 @@ def crud_router(
     search_fields: Sequence[str] = (),
     before_create: BeforeCreate | None = None,
     before_update: BeforeUpdate | None = None,
+    after_create: AfterCreate | None = None,
     allow_delete: bool = False,
     order_by: str = "created_at",
     lookup_field: str | None = None,
@@ -131,10 +133,16 @@ def crud_router(
                     data = await before_create(session, data)
                 obj = model(**data)
                 session.add(obj)
+                await session.flush()
+                event_ids = await after_create(session, obj) if after_create else []
                 await session.commit()
             except IntegrityError as exc:
                 await session.rollback()
                 raise _integrity_error(exc) from exc
+            if event_ids:
+                from app.agents.runtime.events import bus  # late import: keeps the CRUD layer agent-agnostic
+
+                await bus.dispatch(event_ids)
             await session.refresh(obj)
             return read.model_validate(obj)
 

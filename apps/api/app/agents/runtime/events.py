@@ -151,6 +151,15 @@ class EventBus:
             await session.commit()
             return ev
 
+    async def trace_for(self, session: AsyncSession, *entity_ids: str | None) -> str | None:
+        """Trace id of the most recent event about any of these entities (continues one trace per journey)."""
+        ids = [e for e in entity_ids if e]
+        if not ids:
+            return None
+        return (await session.execute(select(PlatformEvent.trace_id).where(
+            PlatformEvent.entity_id.in_(ids), PlatformEvent.trace_id.is_not(None))
+            .order_by(PlatformEvent.emitted_at.desc()).limit(1))).scalar_one_or_none()
+
     async def replay_pending(self, limit: int = 100) -> int:
         """Deliver events left EMITTED/FAILED (e.g. while auto-orchestration was off)."""
         async with get_sessionmaker()() as session:

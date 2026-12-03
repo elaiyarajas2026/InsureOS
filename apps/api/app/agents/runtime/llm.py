@@ -12,7 +12,6 @@ answer is used and the result is flagged `fallback_used` so the run is audited a
 """
 from __future__ import annotations
 
-import json
 import logging
 import time
 from abc import ABC, abstractmethod

@@ -13,7 +13,8 @@ from app.core.catalog import get_product
 from app.core.normalize import normalize
 from app.core.numbering import next_number
 from app.core.sla import submission_sla_due
-from app.models.base import utcnow
+from app.models.base import new_id, utcnow
+from app.schemas.enums import EventType
 from app.schemas import core as s
 
 
@@ -54,6 +55,28 @@ async def _submission(session, d):
     d["received_at"] = now
     d["sla_due_at"] = submission_sla_due(now, d["line_of_business"])
     return d
+
+
+# ---------------------------------------------------------------- after_create hooks (start the agent pipeline)
+async def _lead_captured(session, lead) -> list[str]:
+    from app.agents.runtime.events import bus
+
+    trace = await bus.trace_for(session, lead.customer_id)
+    ev = await bus.emit(session, EventType.LEAD_CAPTURED, source="api:leads", trace_id=trace or new_id(),
+                        entity_type="lead", entity_id=lead.id,
+                        payload={"lead_number": lead.lead_number, "product_interest": str(lead.product_interest)})
+    return [ev.id]
+
+
+async def _submission_received(session, sub) -> list[str]:
+    from app.agents.runtime.events import bus
+
+    trace = await bus.trace_for(session, sub.lead_id)
+    ev = await bus.emit(session, EventType.SUBMISSION_RECEIVED, source="api:submissions", trace_id=trace or new_id(),
+                        entity_type="submission", entity_id=sub.id,
+                        payload={"submission_number": sub.submission_number,
+                                 "line_of_business": str(sub.line_of_business), "lead_id": sub.lead_id})
+    return [ev.id]
 
 
 async def _uw_decision(session, d):
@@ -144,11 +167,13 @@ _routers = [
     crud_router(model=m.Lead, read=s.LeadRead, create=s.LeadCreate, update=s.LeadUpdate, prefix="/leads", tag="Leads",
                 filters=("status", "lead_tier", "source", "product_interest", "state", "assigned_rep_id", "customer_id"),
                 search_fields=("first_name", "last_name", "email", "lead_number"), before_create=_lead,
+                after_create=_lead_captured,
                 lookup_field="lead_number", order_by="captured_at"),
     crud_router(model=m.Submission, read=s.SubmissionRead, create=s.SubmissionCreate, update=s.SubmissionUpdate,
                 prefix="/submissions", tag="Submissions",
                 filters=("status", "line_of_business", "state", "channel", "priority", "customer_id", "assigned_underwriter_id"),
                 search_fields=("submission_number", "broker_name"), before_create=_submission,
+                after_create=_submission_received,
                 lookup_field="submission_number", order_by="received_at"),
     crud_router(model=m.UnderwritingDecision, read=s.UWDecisionRead, create=s.UWDecisionCreate, update=s.UWDecisionUpdate,
                 prefix="/uw-decisions", tag="Underwriting Decisions",

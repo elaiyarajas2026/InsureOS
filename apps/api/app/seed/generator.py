@@ -1274,7 +1274,8 @@ class SeedGenerator:
                         payment_plan=plan, effective_date=eff, expiration_date=add_months(eff, 12),
                         valid_until=(created.date() + timedelta(days=30)), status=qstatus, producer_id=self.pick(self.staff[StaffRole.SALES_REP]).id,
                         bound_at=self.at(created.date() + timedelta(days=1)) if qstatus is QuoteStatus.BOUND else None,
-                        conversion_likelihood=round(self.rng.uniform(0.2, 0.75), 3))
+                        conversion_likelihood=round(self.rng.uniform(0.2, 0.75), 3),
+                        endorsements=list(dec.approved_terms.get("required_endorsements", [])))
             if q.bound_at and q.bound_at > self.now:
                 q.bound_at = self.now - timedelta(hours=1)
             self._last_quotes.append(q)

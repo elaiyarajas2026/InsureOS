@@ -416,6 +416,7 @@ class QuoteCreate(WriteModel):
     producer_id: str | None = None
     conversion_likelihood: float | None = Field(None, ge=0, le=1)
     term_months: int = Field(12, ge=6, le=360)
+    endorsements: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _dates(self):
@@ -448,6 +449,7 @@ class QuoteRead(ReadModel):
     bound_at: datetime | None
     conversion_likelihood: float | None
     term_months: int
+    endorsements: list[str]
 
 
 # ============================================================== policy & billing

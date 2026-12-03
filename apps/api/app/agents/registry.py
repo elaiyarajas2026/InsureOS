@@ -59,14 +59,19 @@ def register_agent(cls: type[BaseInsuranceAgent] | None = None, *, enforce_contr
         unknown = set(c.allowed_tools) - set(tool_registry.names())
         if unknown:
             raise TypeError(f"{c.__name__} allows unregistered tools {sorted(unknown)}")
-        _IMPLEMENTED[c.agent_id] = c()
+        _IMPLEMENTED[str(c.agent_id)] = c()
         return c
 
     return apply(cls) if cls is not None else apply
 
 
 def unregister_agent(agent_id: str) -> None:
-    _IMPLEMENTED.pop(agent_id, None)
+    _IMPLEMENTED.pop(str(agent_id), None)
+
+
+def restore_agent(agent_id: str, agent: BaseInsuranceAgent) -> None:
+    """Re-install a previously registered agent instance (used by tests that temporarily swap agents)."""
+    _IMPLEMENTED[str(agent_id)] = agent
 
 
 def get_agent(agent_id: str) -> BaseInsuranceAgent | None:
@@ -84,6 +89,15 @@ def _entity(key: str):
 
 def _risk_approved(ev: PlatformEvent):
     return {"submission_id": ev.entity_id, "uw_decision_id": ev.payload.get("uw_decision_id")} if ev.entity_id else None
+
+
+def _quote_bound(ev: PlatformEvent):
+    if not ev.entity_id:
+        return None
+    data = {"quote_id": ev.entity_id}
+    if ev.payload.get("payment_plan"):
+        data["payment_plan"] = ev.payload["payment_plan"]
+    return data
 
 
 def _customer_message(ev: PlatformEvent):
@@ -121,7 +135,7 @@ SUBSCRIPTIONS = [
     (EventType.LEAD_CAPTURED, AgentId.LEAD_QUALIFICATION, _entity("lead_id"), "score and route new leads"),
     (EventType.SUBMISSION_RECEIVED, AgentId.UNDERWRITING_ASSIST, _entity("submission_id"), "triage submissions"),
     (EventType.RISK_APPROVED, AgentId.QUOTE_RECOMMENDATION, _risk_approved, "build quote packages for approved risks"),
-    (EventType.QUOTE_BOUND, AgentId.POLICY_SETUP, _entity("quote_id"), "issue the policy for a bound quote"),
+    (EventType.QUOTE_BOUND, AgentId.POLICY_SETUP, _quote_bound, "issue the policy for a bound quote"),
     (EventType.CUSTOMER_MESSAGE_RECEIVED, AgentId.CUSTOMER_SERVICE, _customer_message, "answer customer messages"),
     (EventType.LIFE_EVENT_DETECTED, AgentId.UPSELL_CROSS_SELL, _life_event, "recommend coverage after life events"),
     (EventType.RENEWAL_WINDOW_REACHED, AgentId.RENEWAL_RECOMMENDATION, _renewal, "renewal sweep at T-90"),

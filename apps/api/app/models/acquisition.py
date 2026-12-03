@@ -151,3 +151,4 @@ class Quote(IdMixin, TimestampMixin, Base):
     bound_at: Mapped[datetime | None] = mapped_column(DateTime())
     conversion_likelihood: Mapped[float | None] = mapped_column(Float)
     term_months: Mapped[int] = mapped_column(Integer, default=12)
+    endorsements: Mapped[list[str]] = mapped_column(JSONType, default=list)  # endorsement codes required by UW

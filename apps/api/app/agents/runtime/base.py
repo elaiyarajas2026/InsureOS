@@ -38,7 +38,7 @@ from app.db import get_sessionmaker
 from app.models.base import new_id, utcnow
 from app.models.governance import AgentRun, HITLTask
 from app.models.knowledge import KBChunk
-from app.schemas.agents import AgentResult, ToolCallRecord
+from app.schemas.agents import AgentResult
 from app.schemas.enums import AgentId, AgentRunStatus, EventType, Priority, StaffRole
 
 log = logging.getLogger("insureos.agents")
@@ -78,6 +78,9 @@ class AgentDecision(BaseModel):
     citations: list[str] = Field(default_factory=list)
     actions: list[ProposedAction] = Field(default_factory=list)
     events: list[EventSpec] = Field(default_factory=list)
+    # Executed on BOTH routes, before the gate's outcome is applied (e.g. routing a submission to a human queue).
+    # Only tools marked `safe_before_approval` are allowed here.
+    interim_actions: list[ProposedAction] = Field(default_factory=list)
     escalation: Escalation | None = None
     entity_type: str | None = None
     entity_id: str | None = None
@@ -162,6 +165,13 @@ class BaseInsuranceAgent:
 
     def entity_of(self, inp: BaseModel) -> tuple[str | None, str | None]:
         return self.default_entity_type, None
+
+    async def on_executed(self, ctx: RunContext, output: BaseModel, executed: list[dict[str, Any]]) -> BaseModel:
+        """Complete the output with values only known after execution (numbers allocated by core systems).
+
+        Called after the act phase and after a human-approved proposal is executed. Default: unchanged.
+        """
+        return output
 
     # ---------------------------------------------------------- governance threshold
     @property
@@ -365,17 +375,25 @@ class BaseInsuranceAgent:
                              get_llm(), started)
             try:
                 executed, event_ids = await self.execute_actions(ctx, actions, events, run.id)
+                final_output = None
+                if final_payload.get("output") is not None:
+                    try:
+                        proposed = self.output_model.model_validate(final_payload["output"])
+                    except ValidationError as exc:
+                        raise ValueError(f"approved output violates {self.output_model.__name__}: {exc}") from exc
+                    final_output = (await self.on_executed(ctx, proposed, executed)).model_dump(mode="json")
                 run.status, run.completed_at = AgentRunStatus.COMPLETED, utcnow()
                 run.latency_ms = int((time.perf_counter() - started) * 1000)
                 run.rationale = f"Executed proposal approved by {reviewer_id} on {task.task_number}"
                 run.output_payload = {"executed_actions": executed, "final_payload": final_payload,
-                                      "emitted_events": event_ids}
+                                      "output": final_output, "emitted_events": event_ids}
                 run.confidence_score = task.confidence_score
                 await audit.append(session, trace_id=run.trace_id, run_id=run.id, agent_id=self.agent_id,
                                    actor=reviewer_id, action="ACTIONS_EXECUTED", rationale=run.rationale,
                                    inputs={"task_number": task.task_number, "decision": str(task.status)},
                                    tools_called=[r.model_dump(mode="json") for r in ctx.tools.records],
-                                   output={"executed_actions": executed, "emitted_events": event_ids},
+                                   output={"executed_actions": executed, "output": final_output,
+                                           "emitted_events": event_ids},
                                    confidence_score=task.confidence_score, latency_ms=run.latency_ms)
                 await session.commit()
             except Exception as exc:
@@ -428,16 +446,35 @@ async def _govern(state: GraphState, config) -> GraphState:
     return {"route": "escalate", "escalation_reason": esc.reason}
 
 
+async def _interim(ctx: RunContext, d: AgentDecision) -> list[dict[str, Any]]:
+    from app.agents.runtime.tools import registry
+
+    executed = []
+    for action in d.interim_actions:
+        spec = registry.get(action.tool)
+        if spec.side_effects and not spec.safe_before_approval:
+            raise PermissionError(f"interim action {action.tool!r} is not safe before approval (GOV-AUTH §2.1)")
+        out = await ctx.call_tool(action.tool, action.arguments)
+        executed.append({"tool": action.tool, "description": action.description, "interim": True,
+                         "result": out.model_dump(mode="json") if isinstance(out, BaseModel) else out})
+    return executed
+
+
 async def _act(state: GraphState, config) -> GraphState:
     ctx = _ctx(config)
     d = state["decision"]
+    interim = await _interim(ctx, d)
     executed, event_ids = await ctx.agent.execute_actions(ctx, d.actions, d.events, ctx.run.id)
-    return {"executed": executed, "event_ids": event_ids}
+    executed = interim + executed
+    output = await ctx.agent.on_executed(ctx, d.output, executed)
+    output = ctx.agent.output_model.model_validate_json(output.model_dump_json())
+    return {"executed": executed, "event_ids": event_ids, "decision": d.model_copy(update={"output": output})}
 
 
 async def _escalate(state: GraphState, config) -> GraphState:
     ctx = _ctx(config)
     d = state["decision"]
+    interim = await _interim(ctx, d)
     esc = ctx.agent.escalation_for(d)
     assert esc is not None
     entity_type = d.entity_type or ctx.run.entity_type or "unknown"
@@ -454,4 +491,5 @@ async def _escalate(state: GraphState, config) -> GraphState:
         confidence_score=d.confidence, financial_impact=impact,
         assigned_role=esc.assigned_role or ctx.agent.reviewer_role, priority=esc.priority,
     )
-    return {"hitl_task_id": task.id, "event_ids": [created.id]}  # HITL_TASK_CREATED joins this run's outbox
+    # HITL_TASK_CREATED joins this run's outbox
+    return {"hitl_task_id": task.id, "event_ids": [created.id], "executed": interim}

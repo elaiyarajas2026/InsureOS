@@ -30,11 +30,15 @@ PROBE, FOLLOW = AgentId.LEAD_QUALIFICATION.value, AgentId.UNDERWRITING_ASSIST.va
 
 @pytest.fixture
 def agents(seeded):
+    # The probes borrow real agent ids: stash the production agents and put them back afterwards.
+    saved = {aid: registry.get_agent(aid) for aid in (PROBE, FOLLOW)}
     registry.register_agent(ProbeAgent, enforce_contract=False)
     registry.register_agent(FollowerAgent, enforce_contract=False)
     yield registry.get_agent(PROBE)
-    registry.unregister_agent(PROBE)
-    registry.unregister_agent(FOLLOW)
+    for aid, agent in saved.items():
+        registry.unregister_agent(aid)
+        if agent is not None:
+            registry.restore_agent(aid, agent)
     bus.auto_orchestration, bus.mode = True, "inline"
 
 
