@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.agents.runtime.pii import install_log_filter
-from app.api.routers import acquisition, engine, entities, runtime
+from app.api.routers import acquisition, engine, entities, runtime, servicing
 from app.config import get_settings
 from app.db import get_engine, init_db
 
@@ -32,6 +32,7 @@ def create_app() -> FastAPI:
     app.include_router(engine.router, prefix=settings.api_prefix)  # composite routes first (e.g. /customers/{id}/360)
     app.include_router(runtime.router, prefix=settings.api_prefix)  # before CRUD so /hitl-tasks/{id}/resolve etc. win
     app.include_router(acquisition.router, prefix=settings.api_prefix)
+    app.include_router(servicing.router, prefix=settings.api_prefix)
     app.include_router(entities.router, prefix=settings.api_prefix)
 
     @app.get("/health", tags=["System"])

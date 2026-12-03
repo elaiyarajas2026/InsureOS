@@ -9,3 +9,8 @@ from app.agents import (  # noqa: F401  (Phase 3: acquisition value chain)
     quote_recommendation,
     underwriting_assist,
 )
+from app.agents import (  # noqa: F401  (Phase 4: servicing & retention)
+    customer_service,
+    renewal_recommendation,
+    upsell_cross_sell,
+)

@@ -173,6 +173,14 @@ class BaseInsuranceAgent:
         """
         return output
 
+    async def on_escalated(self, ctx: RunContext, output: BaseModel, task: HITLTask,
+                           interim: list[dict[str, Any]]) -> BaseModel:
+        """Complete the output of an escalated run (e.g. the HITL task id or a case opened by an interim action).
+
+        The returned output is stored on the run and becomes the proposal the reviewer approves. Default: unchanged.
+        """
+        return output
+
     # ---------------------------------------------------------- governance threshold
     @property
     def confidence_threshold(self) -> float:
@@ -491,5 +499,10 @@ async def _escalate(state: GraphState, config) -> GraphState:
         confidence_score=d.confidence, financial_impact=impact,
         assigned_role=esc.assigned_role or ctx.agent.reviewer_role, priority=esc.priority,
     )
+    output = await ctx.agent.on_escalated(ctx, d.output, task, interim)
+    if output is not d.output:  # values known only once the task / interim records exist (task id, case number)
+        output = ctx.agent.output_model.model_validate_json(output.model_dump_json())
+        task.proposed_action = {**task.proposed_action, "output": output.model_dump(mode="json")}
+        d = d.model_copy(update={"output": output})
     # HITL_TASK_CREATED joins this run's outbox
-    return {"hitl_task_id": task.id, "event_ids": [created.id], "executed": interim}
+    return {"hitl_task_id": task.id, "event_ids": [created.id], "executed": interim, "decision": d}

@@ -10,8 +10,8 @@ FNOL-to-Settlement, running against an internal **Core Insurance Mock Engine**. 
 | 1 | Monorepo, DB schema, Pydantic contracts, Core Mock Engine APIs, RAG knowledge base, synthetic seeder | **Done** |
 | 2 | Agent runtime, tool registry, event bus, audit ledger, HITL engine, RAG retriever | **Done** |
 | 3 | Agents 10, 9, 3, 1 (acquisition & issuance), Lead → UW → Quote → Bind → Policy orchestration | **Done** |
-| 4 | Agents 5, 4, 2 (servicing, cross-sell, renewal) | Next |
-| 5 | Agents 6, 7, 8 (claims & fraud) | — |
+| 4 | Agents 5, 4, 2 (servicing, cross-sell, renewal), endorsements, life-event fan-out, T-90 renewal sweep | **Done** |
+| 5 | Agents 6, 7, 8 (claims & fraud) | Next |
 | 6 | Next.js workbenches & E2E | — |
 
 ## Layout
@@ -21,18 +21,20 @@ apps/api/                 FastAPI + SQLAlchemy 2 (async) + Pydantic v2
   app/models/             28 tables: CRM, Policy Admin, Billing, Claims, SIU, governance, knowledge base
   app/schemas/            enums, per-LOB risk contracts, REST contracts, 10 agent I/O contracts
   app/core/               rules (KB-cited thresholds), catalog, pricing, billing, numbering,
-                          underwriting rules engine, lead eligibility/scoring, shared quote rating context
+                          underwriting rules engine, lead eligibility/scoring, shared quote rating context,
+                          servicing (SV-END/SV-BIL), retention churn/offers (PC-CAT §5), cross-sell gaps (PC-CAT §4)
   app/api/                generic typed CRUD factory + composite endpoints (Customer 360, pricing, KB search...)
   app/knowledge/          markdown -> cited chunks indexer, hybrid BM25 + vector retriever (pgvector on Postgres)
   app/seed/               deterministic synthetic data generator + CLI
   app/agents/runtime/     BaseInsuranceAgent (LangGraph), LLM layer, tool registry, event bus, HITL, audit, PII
-  app/agents/tools/       MCP-style tools over the mock engine (shared reads/comms + acquisition tools)
+  app/agents/tools/       MCP-style tools over the mock engine (shared, acquisition, servicing, retention)
   app/agents/*.py         implemented agents (Phase 3: lead_qualification, underwriting_assist,
-                          quote_recommendation, policy_setup)
+                          quote_recommendation, policy_setup; Phase 4: customer_service,
+                          upsell_cross_sell, renewal_recommendation) + renewal_sweep batch runner
   app/agents/registry.py  agent catalog + event -> agent subscriptions (value-chain orchestration)
   migrations/             Alembic (async; SQLite + PostgreSQL)
-  tests/                  112 tests (seed integrity, API, engines, contracts, agent runtime, migrations,
-                          acquisition agents + end-to-end value chain)
+  tests/                  131 tests (seed integrity, API, engines, contracts, agent runtime, migrations,
+                          acquisition + servicing/retention agents, end-to-end value chains)
 apps/web/                 Next.js workbenches (Phase 6)
 data/knowledge_base/      13 RAG source documents (UW guidelines, wordings, servicing, claims/SIU, catalog, governance)
 ```
@@ -118,6 +120,53 @@ Try it (seeded DB, server running):
 curl -s localhost:8000/api/v1/leads/by-lead-number/LEAD-200001 | jq .id      # HOT_LEAD (see the seed manifest)
 curl -s -XPOST localhost:8000/api/v1/agents/agent_10_lead_qualification/run -H 'content-type: application/json' \
      -d '{"input": {"lead_id": "<id>"}}' | jq .output.lead_tier
+```
+
+## Servicing & retention value chain (Phase 4)
+
+```
+POST /customers/{id}/messages ──CUSTOMER_MESSAGE_RECEIVED──▶ Agent 5 Customer Service
+        routine endorsement ──▶ policy + premium + billing + documents updated (ENDORSEMENT_PROCESSED)
+        outside self-service ──▶ HITL (specialist / underwriter) carrying the ready-to-run endorsement
+        billing ──▶ grace extension / payment link / fee waiver (SV-BIL), exceptions to a specialist
+        complaint / cancel threat ──▶ immediate acknowledgement + HIGH/URGENT HITL (retention on cancel risk)
+        life event ──LIFE_EVENT_DETECTED──▶ Agent 4 Cross-sell ──▶ gaps, priced products, bundles, campaign
+        new loss ──LOSS_REPORTED──▶ Agent 6 FNOL (Phase 5)
+POST /customers/{id}/life-events ──LIFE_EVENT_DETECTED──▶ Agent 4 (CRM / webhook source)
+POST /renewals/sweep ──RENEWAL_WINDOW_REACHED (per policy, term, window)──▶ Agent 2 Renewal Recommendation
+        LOW / MEDIUM ──▶ automated renewal notice scheduled for T-30 (sent inside T-30) with offers
+        HIGH ──▶ notice suppressed; outreach HITL for a retention specialist, or a Supervisor when the
+                 discretionary credit exceeds 10% (PC-CAT §5.2); approval applies the credit + sends the offer
+```
+
+- **Agent 5** classifies intent, sentiment and secondary signals, and verifies the requester before any account
+  change (SV-END §2.1). Endorsements follow SV-END §2-§3: same-state address, mortgagee/lienholder, vehicle
+  (≤ $100k, clean title, ≤ 5 vehicles), driver (21-75, clean record) and filed deductible options. Each change is
+  re-rated on the rating engine and prorated; above $500 of extra premium, or on a past-due policy, it goes to a
+  specialist. Every conversation becomes a service case with its transcript. The case and the CRM log are written
+  as interim actions, so they exist even while a human review is pending.
+- **Agent 4** derives gaps from life events and in-force coverage. Examples: an uninsured new home, no life cover
+  with dependents, liability exposure (umbrella, including the 250/500 underlying prerequisite), gap coverage,
+  valuables and business pursuits. It prices products with the real rating engine on an indicative profile and
+  returns the assumptions. It also computes multi-policy bundle savings, bundles, propensity and queue rank. The
+  campaign is idempotent per customer, gap set and week, so a re-detected event never contacts the customer twice.
+- **Agent 2** uses an explainable additive churn score (every point is a named driver, PC-CAT §5.3). It is blended
+  with the book's historical retention for the same rate band and line. The agent also produces a price-shock
+  analysis and the PC-CAT §5.1 offers, then follows the T-90/T-60/T-30 cadence (PC-CAT §5.4).
+- **Renewal sweep** (`app/agents/renewal_sweep.py`, also `python -m app.agents.renewal_sweep`) emits one event per
+  policy, term and window, keyed by a dedupe key in the payload. Re-running it never double-scores or
+  double-contacts anyone. It always delivers, even with auto-orchestration off, and supports `dry_run`.
+- Runtime addition: `on_escalated` lets an agent complete an escalated output with values that exist only once
+  the HITL task and interim records do (e.g. `outreach_task_id`, service case number).
+
+Try it (seeded DB, server running; ids from the seed manifest):
+
+```bash
+curl -s -XPOST localhost:8000/api/v1/customers/<BILLING_GRACE_PERIOD customer>/messages \
+     -H 'content-type: application/json' -d '{"message": "Can I get a little more time to pay my bill?"}' \
+     | jq .output.payment_resolution_recommendation
+curl -s -XPOST localhost:8000/api/v1/renewals/sweep -H 'content-type: application/json' -d '{"limit": 25}' \
+     | jq '{emitted, by_window, by_tier, hitl_tasks}'
 ```
 
 ## Demo scenarios
