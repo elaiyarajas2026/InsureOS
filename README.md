@@ -8,8 +8,8 @@ FNOL-to-Settlement, running against an internal **Core Insurance Mock Engine**. 
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Monorepo, DB schema, Pydantic contracts, Core Mock Engine APIs, RAG knowledge base, synthetic seeder | **Done** |
-| 2 | Agent runtime, tool registry, event bus, audit ledger, HITL engine, RAG retriever | Next |
-| 3 | Agents 10, 9, 3, 1 (acquisition & issuance) | — |
+| 2 | Agent runtime, tool registry, event bus, audit ledger, HITL engine, RAG retriever | **Done** |
+| 3 | Agents 10, 9, 3, 1 (acquisition & issuance) | Next |
 | 4 | Agents 5, 4, 2 (servicing, cross-sell, renewal) | — |
 | 5 | Agents 6, 7, 8 (claims & fraud) | — |
 | 6 | Next.js workbenches & E2E | — |
@@ -22,10 +22,13 @@ apps/api/                 FastAPI + SQLAlchemy 2 (async) + Pydantic v2
   app/schemas/            enums, per-LOB risk contracts, REST contracts, 10 agent I/O contracts
   app/core/               rules (KB-cited thresholds), product catalog, pricing engine, billing, numbering
   app/api/                generic typed CRUD factory + composite endpoints (Customer 360, pricing, KB search...)
-  app/knowledge/          markdown -> cited chunks indexer (+ lexical search; vectors in Phase 2)
+  app/knowledge/          markdown -> cited chunks indexer, hybrid BM25 + vector retriever (pgvector on Postgres)
   app/seed/               deterministic synthetic data generator + CLI
-  app/agents/             (Phase 2+)
-  tests/                  57 tests (seed integrity, API, engines, contracts)
+  app/agents/runtime/     BaseInsuranceAgent (LangGraph), LLM layer, tool registry, event bus, HITL, audit, PII
+  app/agents/tools/       MCP-style tools over the mock engine (KB retrieval, CRM, policy, SIU, pricing, comms)
+  app/agents/registry.py  agent catalog + event -> agent subscriptions (value-chain orchestration)
+  migrations/             Alembic (async; SQLite + PostgreSQL)
+  tests/                  94 tests (seed integrity, API, engines, contracts, agent runtime, migrations)
 apps/web/                 Next.js workbenches (Phase 6)
 data/knowledge_base/      13 RAG source documents (UW guidelines, wordings, servicing, claims/SIU, catalog, governance)
 ```
@@ -47,6 +50,35 @@ Data is generated relative to `--as-of` (default: today) so renewal windows, SLA
 PostgreSQL works out of the box (`docker compose up -d db`, then
 `DATABASE_URL=postgresql+asyncpg://insureos:insureos@localhost:5432/insureos`). The test suite runs against it with
 `TEST_DATABASE_URL=postgresql+asyncpg://...  pytest`.
+
+## Agent runtime (Phase 2)
+
+Every agent subclasses `BaseInsuranceAgent` and runs inside a LangGraph state machine:
+
+```
+prepare -> analyze -> validate -> govern --auto------> act -------> finalize (run record + audit entry, one commit)
+                                         \-escalate--> escalate --/   then dispatch emitted events
+```
+
+- **analyze** reads through typed tools, the KB retriever and the LLM, and returns an `AgentDecision`
+  (output, rationale, confidence, citations, proposed actions, events). State-changing tools are blocked here.
+- **validate** enforces the agent's Pydantic output contract and drops citations that do not exist in the KB.
+- **govern** routes to a human when confidence < 0.80, the agent asks for review, or a proposed action's
+  financial impact exceeds the agent's authority (GOV-AUTH §2). Escalated runs execute nothing; the proposal is
+  stored on the HITL task and executed in a linked run only after `APPROVED`/`MODIFIED`.
+- **Audit**: one hash-chained, PII-masked ledger entry per decision; `GET /api/v1/audit-logs/verify` detects edits.
+- **Events**: transactional outbox; subscribers run after commit with `"{event_id}:{agent_id}"` idempotency keys.
+  `PUT /api/v1/orchestration/mode` toggles auto-orchestration and inline/background dispatch.
+- **LLM**: deterministic mock with no key. `ANTHROPIC_API_KEY` (official SDK, structured outputs),
+  `OPENAI_API_KEY` or `GEMINI_API_KEY` switch to live models; answers are schema-validated, get one repair round,
+  then fall back to the deterministic answer (flagged `llm_fallback_used` on the run).
+
+Key endpoints: `GET /agents`, `POST /agents/{id}/run`, `GET /tools`, `POST /tools/{name}/call` (read-only tools),
+`GET /knowledge/retrieve`, `GET /hitl/queue`, `POST /hitl-tasks/{id}/resolve`, `POST /events`,
+`GET /traces/{trace_id}`, `GET /observability/metrics`.
+
+Schema migrations: `alembic upgrade head` (uses `DATABASE_URL`; or `alembic -x url=... upgrade head`).
+The dev server and tests still create tables directly, so migrations are only needed for managed databases.
 
 ## Demo scenarios
 

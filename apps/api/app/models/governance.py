@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base, JSONType
@@ -31,17 +31,22 @@ class PlatformEvent(IdMixin, Base):
     entity_id: Mapped[str | None] = mapped_column(String(36), index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
     status: Mapped[EventStatus] = mapped_column(enum_col(EventStatus), default=EventStatus.EMITTED)
+    dispatch_log: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, default=list)  # one entry per subscriber
+    error: Mapped[str | None] = mapped_column(Text)
     emitted_at: Mapped[datetime] = mapped_column(DateTime(), default=utcnow, index=True)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime())
 
 
 class AgentRun(IdMixin, Base):
     __tablename__ = "agent_runs"
+    # Same (agent, idempotency key) => the stored result is returned instead of re-executing (SPEC §7 reliability).
+    __table_args__ = (UniqueConstraint("agent_id", "idempotency_key"),)
 
     trace_id: Mapped[str] = mapped_column(String(36), index=True)
     parent_run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"))
     agent_id: Mapped[str] = mapped_column(String(60), index=True)
     trigger: Mapped[str] = mapped_column(String(80))
+    idempotency_key: Mapped[str | None] = mapped_column(String(160))
     entity_type: Mapped[str | None] = mapped_column(String(40))
     entity_id: Mapped[str | None] = mapped_column(String(36), index=True)
     status: Mapped[AgentRunStatus] = mapped_column(enum_col(AgentRunStatus), index=True)
@@ -55,6 +60,9 @@ class AgentRun(IdMixin, Base):
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
+    escalation_reason: Mapped[str | None] = mapped_column(Text)
+    hitl_task_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    llm_fallback_used: Mapped[bool] = mapped_column(Boolean, default=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(), default=utcnow, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime())
 
@@ -69,7 +77,9 @@ class AgentAuditLog(IdMixin, Base):
     trace_id: Mapped[str] = mapped_column(String(36), index=True)
     run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"), index=True)
     agent_id: Mapped[str] = mapped_column(String(60), index=True)
-    action: Mapped[str] = mapped_column(String(60))  # RUN_COMPLETED, TOOL_CALL, HITL_ROUTED, ...
+    actor: Mapped[str] = mapped_column(String(80))  # agent id, or staff id for human HITL decisions
+    action: Mapped[str] = mapped_column(String(60))  # RUN_COMPLETED, RUN_ESCALATED, RUN_FAILED, HITL_RESOLVED, ACTIONS_EXECUTED
+    rationale: Mapped[str | None] = mapped_column(Text)
     inputs: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)  # PII-masked
     tools_called: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, default=list)
     output: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)
@@ -101,4 +111,5 @@ class HITLTask(IdMixin, TimestampMixin, Base):
     reviewer_feedback: Mapped[str | None] = mapped_column(Text)
     final_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
     sla_due_at: Mapped[datetime | None] = mapped_column(DateTime())
+    resume_run_id: Mapped[str | None] = mapped_column(String(36))  # run that executed the approved actions
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime())

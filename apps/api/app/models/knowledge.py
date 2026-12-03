@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db import Base, JSONType
+from app.db import Base, EmbeddingType, JSONType
 from app.models.base import IdMixin, enum_col, utcnow
 from app.schemas.enums import KBCategory
 
@@ -37,5 +37,5 @@ class KBChunk(IdMixin, Base):
     citation: Mapped[str] = mapped_column(String(260), index=True)  # "UW-PA §3.2 Prior Insurance Lapse"
     content: Mapped[str] = mapped_column(Text)
     token_count: Mapped[int] = mapped_column(Integer)
-    embedding: Mapped[list[float] | None] = mapped_column(JSONType)  # Phase 2 (pgvector column on Postgres)
+    embedding: Mapped[list[float] | None] = mapped_column(EmbeddingType)  # pgvector on Postgres
     meta: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict)

@@ -372,6 +372,7 @@ class AgentRunStatus(StrEnum):
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     PENDING_APPROVAL = "PENDING_APPROVAL"
+    REJECTED = "REJECTED"  # escalated run whose proposal a human reviewer rejected
     FAILED = "FAILED"
 
 

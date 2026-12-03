@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as m
+from app.agents.runtime.llm import get_llm
 from app.config import get_settings
 from app.core import pricing
 from app.core.normalize import normalize
@@ -162,10 +163,13 @@ async def stats(session: AsyncSession = Depends(get_session)) -> dict[str, int]:
 async def config() -> dict[str, object]:
     st = get_settings()
     providers = [p for p, k in (("openai", st.openai_api_key), ("anthropic", st.anthropic_api_key), ("gemini", st.gemini_api_key)) if k]
+    llm = get_llm()
     return {
         "environment": st.environment,
         "database_dialect": st.database_url.split(":")[0],
-        "llm_mode": "LIVE" if providers else "MOCK",
+        "llm_mode": "MOCK" if llm.provider == "mock" else "LIVE",
+        "llm_provider": llm.provider,
+        "llm_model": llm.model,
         "llm_providers_configured": providers,
         "hitl_confidence_threshold": st.hitl_confidence_threshold,
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 from sqlalchemy import JSON, MetaData, Numeric, event
+from pgvector.sqlalchemy import Vector
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
@@ -12,6 +13,9 @@ from app.config import get_settings
 
 # Portable column types
 JSONType = JSON().with_variant(JSONB(), "postgresql")
+EMBEDDING_DIM = 384
+# pgvector on PostgreSQL; JSON list elsewhere (similarity computed in Python - identical math).
+EmbeddingType = JSON().with_variant(Vector(EMBEDDING_DIM), "postgresql")
 Money = Numeric(14, 2, asdecimal=False)
 
 NAMING_CONVENTION = {
@@ -73,6 +77,8 @@ async def init_db(drop: bool = False) -> None:
     import app.models  # noqa: F401  (register all tables)
 
     async with get_engine().begin() as conn:
+        if conn.dialect.name == "postgresql":
+            await conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector")
         if drop:
             await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)

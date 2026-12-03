@@ -4,7 +4,7 @@ Each document has simple `key: value` front matter and numbered headings:
   ## 3. Driving Record          -> section "3"
   ### 3.4 Prior Insurance Lapse -> section "3.4"
 Every section becomes one chunk with citation "<DOC_CODE> §<section> <heading>".
-Phase 2 adds embeddings (pgvector) on top of these chunks.
+Each chunk is embedded at index time (see retriever.py; pgvector on PostgreSQL).
 """
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.knowledge import KBChunk, KBDocument
 from app.schemas.enums import KBCategory
+
+
+from app.knowledge.retriever import embed  # noqa: E402
 
 HEADING = re.compile(r"^(#{2,3})\s+(\d+(?:\.\d+)?)\.?\s+(.+?)\s*$")
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
@@ -137,6 +140,7 @@ async def index_knowledge_base(session: AsyncSession, kb_dir: Path, *, id_factor
                 **ckw,
                 document_id=row.id, chunk_index=i, section_number=ch.section_number, heading=ch.heading,
                 citation=doc.citation(ch), content=ch.content, token_count=ch.token_count,
+                embedding=embed(f"{ch.heading}. {ch.heading}. {ch.content}"),
                 meta={"doc_title": doc.title, "category": doc.category.value, "lines_of_business": doc.lines_of_business},
             ))
         stats["documents"] += 1
@@ -148,7 +152,7 @@ async def index_knowledge_base(session: AsyncSession, kb_dir: Path, *, id_factor
 async def keyword_search(
     session: AsyncSession, query: str, *, category: KBCategory | None = None, doc_code: str | None = None, limit: int = 5
 ) -> list[tuple[KBChunk, float]]:
-    """Baseline lexical retrieval (term-frequency scoring). Replaced by hybrid vector search in Phase 2."""
+    """Simple lexical search (substring + term frequency). Agents use the hybrid `retriever.retrieve`."""
     terms = [t for t in re.findall(r"[a-z0-9]+", query.lower()) if len(t) > 2]
     if not terms:
         return []

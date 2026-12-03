@@ -120,6 +120,7 @@ FRAUD_INDICATOR_WEIGHTS = {              # CL-SIU §2-§3
 HITL_CONFIDENCE_THRESHOLD = 0.80         # GOV-AUTH §2.1
 HITL_HIGH_IMPACT_CLAIM_PAYMENT = 25_000  # GOV-AUTH §2.3
 HITL_HIGH_IMPACT_PREMIUM = 50_000        # GOV-AUTH §2.3
+HITL_REVIEW_SLA_HOURS = {"URGENT": 4, "HIGH": 24, "NORMAL": 48, "LOW": 120}  # GOV-AUTH §7
 
 
 def severity_for_amount(amount: float) -> SeverityLevel:

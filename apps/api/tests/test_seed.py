@@ -22,7 +22,7 @@ from app.seed.generator import DEMO_SCENARIOS, SeedGenerator
 from app.seed.run import AlreadySeededError, seed_database
 from tests.conftest import AS_OF, SEED
 
-GOVERNANCE_TABLES = {"agent_runs", "agent_audit_logs", "hitl_tasks", "platform_events"}  # populated from Phase 2
+GOVERNANCE_TABLES = {"agent_runs", "agent_audit_logs", "hitl_tasks", "platform_events"}  # written only by the agent runtime
 
 
 async def all_rows(session, model):
@@ -34,7 +34,7 @@ def test_every_core_table_is_populated(seeded):
     counts = seeded["counts"]
     for table, n in counts.items():
         if table in GOVERNANCE_TABLES:
-            assert n == 0, f"{table} should be empty until the Phase 2 runtime writes to it"
+            assert n == 0, f"{table} must not be written by the seeder (agent runtime only)"
         else:
             assert n > 0, f"{table} is empty"
     assert counts["customers"] >= 300

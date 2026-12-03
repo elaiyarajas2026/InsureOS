@@ -26,14 +26,21 @@ class Settings(BaseSettings):
     seed: int = 42
     seed_as_of: date | None = None
 
-    # LLM provider configuration (consumed from Phase 2 onward)
-    llm_provider: str | None = None
+    # LLM provider configuration. No key => deterministic MOCK mode (SPEC §7).
+    llm_provider: str | None = None  # "anthropic" | "openai" | "gemini" | "mock"; default: first configured key
+    llm_model: str | None = None  # default per provider (see agents/runtime/llm.py)
+    llm_timeout_sec: float = 60.0
+    llm_max_repair_attempts: int = 1
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
 
     # Governance thresholds (shared with KB GOV-AUTH)
     hitl_confidence_threshold: float = 0.80
+
+    # Event bus / orchestration (SPEC §5.1)
+    auto_orchestration: bool = True
+    event_dispatch_mode: str = "inline"  # "inline" (dispatch after commit, awaited) | "background" (asyncio task)
 
 
 @lru_cache

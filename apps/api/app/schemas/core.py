@@ -810,6 +810,8 @@ class PlatformEventRead(BaseModel):
     entity_id: str | None
     payload: Json
     status: EventStatus
+    dispatch_log: JsonList
+    error: str | None
     emitted_at: datetime
     processed_at: datetime | None
 
@@ -821,6 +823,7 @@ class AgentRunRead(BaseModel):
     parent_run_id: str | None
     agent_id: str
     trigger: str
+    idempotency_key: str | None
     entity_type: str | None
     entity_id: str | None
     status: AgentRunStatus
@@ -834,6 +837,9 @@ class AgentRunRead(BaseModel):
     completion_tokens: int
     latency_ms: int | None
     error: str | None
+    escalation_reason: str | None
+    hitl_task_id: str | None
+    llm_fallback_used: bool
     started_at: datetime
     completed_at: datetime | None
 
@@ -845,7 +851,9 @@ class AuditLogRead(BaseModel):
     trace_id: str
     run_id: str | None
     agent_id: str
+    actor: str
     action: str
+    rationale: str | None
     inputs: Json
     tools_called: JsonList
     output: Json
@@ -875,6 +883,7 @@ class HITLTaskRead(ReadModel):
     reviewer_feedback: str | None
     final_payload: Json | None
     sla_due_at: datetime | None
+    resume_run_id: str | None
     resolved_at: datetime | None
 
 

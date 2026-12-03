@@ -47,3 +47,6 @@ Social security numbers, full dates of birth, bank account numbers, card numbers
 
 ## 6. Reviewer Feedback Loop
 Reviewer outcomes (`APPROVED`, `MODIFIED`, `REJECTED`) and free-text feedback are stored with the task. Underwriting, claim categorization and SIU dispositions are used as few-shot examples for future decisions of the same type.
+
+## 7. Human Review Service Levels
+HITL tasks carry a review deadline set from their priority when the task is created: **URGENT 4 hours**, **HIGH 1 business day (24 hours)**, **NORMAL 2 days (48 hours)**, **LOW 5 days (120 hours)**. A task assigned to a specialist role may also be resolved by a Supervisor. A reviewer who changes the proposed action records the decision as `MODIFIED` and must supply the replacement payload; the original proposal is preserved on the task for audit.
