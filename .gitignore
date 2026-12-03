@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+# Local databases
+*.db
+*.db-journal
+*.sqlite3
+# Env
+.env
+.env.*
+!.env.example
+# Node
+node_modules/
+.next/
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/

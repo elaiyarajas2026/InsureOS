@@ -1,0 +1,15 @@
+# Local infrastructure. Postgres image ships pgvector (used from Phase 2); Redis for the Phase 2 event runner.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: insureos
+      POSTGRES_PASSWORD: insureos
+      POSTGRES_DB: insureos
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+volumes:
+  pgdata:
